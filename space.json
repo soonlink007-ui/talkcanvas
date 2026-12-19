@@ -1,0 +1,8 @@
+{
+  "description": "TalkCanvas, an English creative board for sketching, pixel art, 3D, AI images, photos, video and audio while talking with Muse.",
+  "entry": "client/dist/index.html",
+  "name": "TalkCanvas",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "talkcanvas"
+}

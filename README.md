@@ -19,9 +19,9 @@ How to prepare this scenario:
 
 Send this whole sentence to your Muse:
 
-> Please open my GitHub repository https://github.com/soonlink007-ui/talkcanvas , rebuild "TalkCanvas" in my own Muse account on the Meta cloud machine from the source in this repository (client/, server/, drizzle/), keeping the interface and documents in English. Follow these debugging lessons: undo history stored on the server, linkage off means never changing the other side, and mesh vertex colours must not be dropped.
+> Please open my GitHub repository https://github.com/soonlink007-ui/talkcanvas and generate the "TalkCanvas" space in my own Muse account on the Meta cloud machine directly from the ready-made source in this repository (client/, server/, drizzle/) — do not rewrite it from scratch; then test zone by zone (draw a stroke, undo, reload, undo again), keeping the interface and documents in English. Follow these debugging lessons: undo history stored on the server, linkage off means never changing the other side, and mesh vertex colours must not be dropped.
 
-You can also rebuild directly from this repository's source (client/, server/, drizzle/) inside a Muse space. The source is in Muse TypeScript space format (React client + server actions + Drizzle migrations) and depends on the Muse space runtime; a plain web server cannot run it as-is.
+The ready-made source in this repository (client/, server/, drizzle/) is generated directly inside a Muse space. The source is in Muse TypeScript space format (React client + server actions + Drizzle migrations) and depends on the Muse space runtime; a plain web server cannot run it as-is.
 
 ## Zones: features and how to use them
 

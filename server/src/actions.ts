@@ -2,6 +2,12 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, asc, desc, eq, isNotNull, isNull, like, lt, ne } from "drizzle-orm";
 import * as schema from "./schema";
 import { buildBlockWorldScene } from "./blockScene";
+import {
+  buildPrimitiveMesh, compactShapeSchema, expandPixelArt, expandSketchShapes,
+  expandVoxels, pixelDocument, pixelPaletteSchema, pixelRowsSchema,
+  primitiveSchema, voxelFillSchema, voxelLayerSchema, voxelPaletteSchema,
+  voxelTupleSchema, type CompactVoxel,
+} from "./compact";
 
 // The editable document format, handed to Muse alongside every drawing so the
 // agent can render, understand, and write back the same shape of data.
@@ -18,7 +24,7 @@ const FORMAT =
   "Old sketches without layers: background:{drawingId,opacity,visible} is the bottom Background layer and shapes is Layer 1 above it; opening migrates this way with nothing lost. curvePts are unfinished curve points. " +
   "Pixel 2D: {\"kind\":\"pixel\",\"size\":32,\"cells\":[...],\"frames\":[...],\"frameIndex\":0,\"layerIndex\":0}. Default 32×32 cells, plus 16×16 and 64×64 presets; Expand all around adds +8 cells per side, maximum 192×192, so size may be an integer 16..192. Expansion keeps every frame and layer cell-for-cell in the middle with transparent new areas. " +
   "cells is the current frame composite of visible layers, length size*size, row-major, each \"#rrggbb\" or null (transparent); " +
-  "each frame has layers (bottom to top, each id, name, visible, cells), and layerIndex is current. Preserve current size, frame/layer structure and ids unless expansion or a preset is explicitly requested; change only specified frame/layer (or current), and keep top-level cells equal to the current composite. Old Pixel 2D without frames uses cells only. " +
+  "each frame has layers (bottom to top, each id, name, visible, cells), and layerIndex is current. Preserve current size, frame/layer structure and ids unless expansion or a preset is explicitly requested; change only specified frame/layer (or current), and keep top-level cells equal to the current composite. Old Pixel 2D without frames uses cells only. For a whole new pixel picture do not write cells cell by cell; use savePixelArtCompact to send palette+rows (one character string per row) in one call and the server expands it. A whole Sketch uses saveSketchCompact (compact shapes such as path strings), a whole block scene saveVoxelSceneCompact (fills ranges / layers character maps), and a parametric smooth model saveModelCompact (primitives parts) — never write the document point by point, block by block or mesh number by mesh number. " +
   "Every action (each stroke, clear current layer, Undo/Redo, layer selection/visibility/add/delete/reorder/rename/opacity, pixel frames, 3D edits, mode and tool settings) synchronises to the server, including empty canvases (Sketch is truly empty only when all layers are empty and no Background). document is always latest, imageUrl thumbnail follows, and document wins conflicts. " +
   "Pixel 3D/3D are two tabs on one scene: {\"kind\":\"three\",\"space\":{\"width\":32,\"depth\":32,\"height\":32},\"voxels\":[{\"x\":0,\"y\":0,\"z\":0,\"color\":\"#rrggbb\",\"block\":\"grass|dirt|stone|log|planks|leaves|sand|brick|glass|snow|gold|diamond (optional; omitted means solid colour)\"}]," +
   '"objects":[{"id":"...","type":"box|sphere|cylinder","x":0,"y":0.5,"z":0,"scale":1,"color":"#rrggbb"}],"lines":[{"id":"...","color":"#rrggbb","height":1,"points":[{"x":0,"z":0}]}],' +
@@ -2575,6 +2581,66 @@ async function removeFolderTree(ctx: Ctx, id: number): Promise<number[]> {
   return trashed;
 }
 
+/** The original a compact write-back builds on, checked to be the same
+ *  kind of work so a wrong id fails loudly instead of filing the new
+ *  version in some other work's folder. */
+async function compactSource(ctx: Ctx, sourceId: number | null | undefined, kind: Mode, label: string): Promise<Row | null> {
+  if (sourceId == null) return null;
+  const row = await drawingById(ctx, sourceId);
+  if (!row) throw new Error(`sourceId ${sourceId} points at an original that was not found; omit sourceId for a brand-new work, which goes into the Temporary folder`);
+  if (modeOf(row.document) !== kind) {
+    throw new Error(`sourceId ${sourceId} is not a ${label} work (it is ${modeOf(row.document)}); pass the id of a ${label} original, or omit sourceId to start a new one`);
+  }
+  return row;
+}
+
+/** A compact write-back saves exactly like savePolishedDrawing: a new
+ *  Muse version, the original untouched, in the original's folder (the
+ *  Temporary folder when there is no original), synced to every device and
+ *  opened on the control device in its own tab. */
+async function saveCompactVersion(
+  ctx: Ctx,
+  args: { title: string; source: Row | null; document: string; note: string; mode: Mode },
+): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const [inserted] = await db
+    .insert(schema.drawings)
+    .values({
+      title: args.title,
+      document: args.document,
+      origin: "sunny",
+      sourceId: args.source?.id ?? null,
+      ...(await placeForNewWork(ctx, args.source)),
+      note: args.note,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning({ id: schema.drawings.id });
+  if (!inserted) throw new Error("The write-back failed; please try again");
+  await rememberOpen(ctx, args.mode, inserted.id, true);
+  ctx.invalidateQueries();
+  return inserted.id;
+}
+
+/** The 3D scene a compact voxel/model write-back builds on: the
+ *  source's own document (space, objects, lines, model, smooth, link
+ *  switch all preserved unless the call replaces them), or a fresh
+ *  default scene when there is no source. */
+function threeBaseDoc(source: Row | null): Record<string, unknown> {
+  if (source) {
+    try {
+      const parsed = JSON.parse(source.document) as Record<string, unknown>;
+      if (parsed.kind === "three") return parsed;
+    } catch { /* fall through to a fresh scene */ }
+  }
+  return {
+    kind: "three", space: { width: 32, depth: 32, height: 32 },
+    voxels: [], objects: [], lines: [], view: "voxel",
+    model: null, smooth: null, syncViews: true, syncPending: null, voxelsFromModel: false,
+  };
+}
+
 export const Actions = {
   getBoardState: defineAction({
     description: "Get current board state: the open Sketch, pixel drawing and 3D work including autosaved drafts, plus current mode; used to restore TalkCanvas.",
@@ -3083,7 +3149,7 @@ export const Actions = {
 
 
   savePolishedDrawing: defineAction({
-    description: "Write a Muse chat-polished version back to TalkCanvas: sourceId is original, same editable document is required preserving expanded size/layers and changing only specified layers, current pixel size/frames/cells, or current 3D space/voxels/objects/lines; optional PNG. It stays in the original folder, original untouched, synchronises everywhere and opens on the controlled device after getDeviceControl without moving other devices tabs.",
+    description: "Write a Muse chat-polished version back to TalkCanvas (for a whole new pixel picture / Sketch / block scene / parametric model prefer savePixelArtCompact / saveSketchCompact / saveVoxelSceneCompact / saveModelCompact, sending compact data in one call instead of writing the document cell by cell, point by point, block by block or mesh number by mesh number; this action suits edits that preserve frame/layer structure, Background layers or an existing mesh): sourceId is the original, the same kind of editable document is required (Sketch layers+currentLayer, preserving expanded size and layers and changing only the specified layer / Pixel current size+frames+cells / 3D current space+voxels+objects+lines), optional PNG (pngBase64). The new version stays in the original folder, the original is untouched, content synchronises to every device and opens automatically on the current control device (confirm which with getDeviceControl first) without moving other devices to another tab.",
     request: z.object({
       sourceId: z.number().int().positive().nullable().optional(),
       title: z.string().trim().min(1).max(80),
@@ -3203,6 +3269,248 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { id: inserted.id };
+    },
+  }),
+
+  savePixelArtCompact: defineAction({
+    description: "Muse sends a whole Pixel 2D picture into the board in one call (use this for a whole new pixel picture; do not write 1024 cell colours one by one into savePolishedDrawing's document — that is slow and can blow the output limit and fail): send only title, size (such as 32, 16..192), palette (single character to #rrggbb, such as {\"G\":\"#3aa655\",\"K\":\"#222222\"}) and rows (size strings of size characters each, coloured by palette; '.' and characters the palette does not define are transparent; rows may also be one newline-joined string). A whole 32×32 picture is about 1KB and the server expands it into a complete pixel document (one frame, one layer, top-level cells matching the layer). Example: size:16, palette:{\"G\":\"#3aa655\"}, rows:[\"................\",\".....GGGG.......\", … 16 rows of 16 characters]. sourceId is optional (a Pixel 2D original's id): with it the new version stays in the original's folder and the original is untouched; without it the work goes into the Temporary folder. It synchronises to every device and opens automatically in Pixel 2D on the current control device. To change one frame or layer of an existing multi-frame, multi-layer pixel picture, still use savePolishedDrawing to preserve the frame and layer structure.",
+    request: z.object({
+      title: z.string().trim().min(1, "Give this pixel picture a name first").max(80),
+      sourceId: z.number().int().positive().nullable().optional(),
+      note: z.string().trim().max(500).optional(),
+      size: z.number().int("size must be a whole number of cells, such as 32").min(16, "size is at least 16 cells").max(192, "size is at most 192 cells"),
+      palette: pixelPaletteSchema,
+      rows: pixelRowsSchema,
+    }),
+    response: z.object({ id: z.number(), size: z.number(), painted_cells: z.number() }),
+    async handler(ctx, args) {
+      const source = await compactSource(ctx, args.sourceId, "pixel", "Pixel 2D");
+      const { cells, painted } = expandPixelArt(args.size, args.palette, args.rows);
+      const document = pixelDocument(args.size, cells);
+      checkEditableDocument(document, "pixel");
+      const id = await saveCompactVersion(ctx, {
+        title: args.title, source, document, mode: "pixel",
+        note: args.note || `Whole pixel picture sent in one call: ${args.size}×${args.size} cells, ${painted} coloured.`,
+      });
+      return { id, size: args.size, painted_cells: painted };
+    },
+  }),
+
+  saveSketchCompact: defineAction({
+    description: "Muse sends a whole Sketch into the board in one call (use this for a whole new Sketch; do not write every line's pts point list one by one into savePolishedDrawing's document): shapes is an array of compact shapes with coordinates as [x,y] (default paper 900×1500, top-left 0,0). path takes an SVG path subset string and the server samples the curves: {t:\"path\",d:\"M 450 300 C 350 150 550 150 450 300 Z\",color:\"#e4572e\",w:8,fill:true} (M L H V C S Q T Z, upper/lower case absolute/relative both work, fill fills the closed shape); also points {t:\"points\",pts:[[x,y],…],color,w,fill,closed}, line/arrow/rect/ellipse {t,a:[x,y],b:[x,y],color,w,fill}, circle {t:\"circle\",at:[x,y],r,color,w,fill}, curve {t:\"curve\",a,c,b,color,w}, text {t:\"text\",at:[x,y],text,size,color} and eraser {t:\"eraser\",d,w}. mode:whole is a whole new one-layer drawing (the default with no sourceId); with a sourceId the default is append, adding the shapes to the original's current layer (layerId picks a layer), while replaceLayer replaces only that layer's strokes and leaves every other layer, the Background and the paper size exactly as they were; whole replaces the drawing with one layer. width/height/originX/originY are optional and default to the original's (900×1500, 0,0 with no original). A new version, the original untouched, staying in the original's folder (the Temporary folder with no sourceId), synchronised to every device and opened automatically in Sketch on the control device. For Grab or Background-layer edits that must preserve layer detail, still use savePolishedDrawing.",
+    request: z.object({
+      title: z.string().trim().min(1, "Give this drawing a name first").max(80),
+      sourceId: z.number().int().positive().nullable().optional(),
+      note: z.string().trim().max(500).optional(),
+      mode: z.enum(["whole", "append", "replaceLayer"]).optional(),
+      layerId: z.string().max(64).optional(),
+      layerName: z.string().trim().min(1).max(24).optional(),
+      width: z.number().int().optional(),
+      height: z.number().int().optional(),
+      originX: z.number().int().optional(),
+      originY: z.number().int().optional(),
+      shapes: z.array(compactShapeSchema).min(1, "shapes needs at least one item").max(1000),
+    }),
+    response: z.object({ id: z.number(), shapes: z.number(), mode: z.string() }),
+    async handler(ctx, args) {
+      const source = await compactSource(ctx, args.sourceId, "sketch", "Sketch");
+      const mode = args.mode ?? (source ? "append" : "whole");
+      if (mode !== "whole" && !source) {
+        throw new Error(`mode=${mode} needs a sourceId (a Sketch original's id); for a whole new drawing use mode=whole or omit mode`);
+      }
+      const dims = (base: { width: number; height: number; originX: number; originY: number }) => {
+        const width = args.width ?? base.width;
+        const height = args.height ?? base.height;
+        const originX = args.originX ?? base.originX;
+        const originY = args.originY ?? base.originY;
+        if (!isIntIn(width, 300, 2700) || !isIntIn(height, 300, 3300) || !isIntIn(originX, -2000, 2000) || !isIntIn(originY, -2000, 2000)) {
+          throw new Error("Paper width must be 300..2700, height 300..3300 and originX/originY -2000..2000 (default 900×1500, 0,0)");
+        }
+        return { width, height, originX, originY };
+      };
+      let doc: Record<string, unknown>;
+      let expanded: Record<string, unknown>[];
+      if (mode === "whole") {
+        expanded = expandSketchShapes(args.shapes, 1);
+        const layer = {
+          id: layerUid(), name: args.layerName ?? "Layer 1", visible: true, opacity: 1,
+          shapes: expanded, image: null,
+        };
+        doc = {
+          kind: "sketch", ...dims({ width: 900, height: 1500, originX: 0, originY: 0 }),
+          layers: [layer], currentLayer: layer.id, shapes: [], background: null,
+        };
+      } else {
+        const base = source ? sketchDocOf(source) : null;
+        if (!base) throw new Error("The original could not be read, so its layers cannot be added to; write the whole drawing back with mode=whole, or read the original first with getLatestDrawing");
+        const target = args.layerId
+          ? base.layers.find((l) => l.id === args.layerId)
+          : base.layers.find((l) => l.id === base.currentLayer) ?? base.layers[base.layers.length - 1];
+        if (!target) {
+          throw new Error(`layerId "${args.layerId}" is not among the original's layers (existing: ${base.layers.map((l) => `${l.name}=${l.id}`).join(", ")})`);
+        }
+        const maxSeq = Math.max(0, ...base.layers.flatMap((l) =>
+          (Array.isArray(l.shapes) ? l.shapes : []).map((s) =>
+            s && typeof s === "object" && typeof (s as { seq?: unknown }).seq === "number"
+              ? (s as { seq: number }).seq : 0)));
+        expanded = expandSketchShapes(args.shapes, maxSeq + 1);
+        target.shapes = mode === "append"
+          ? [...(Array.isArray(target.shapes) ? target.shapes : []), ...expanded]
+          : expanded;
+        doc = { ...base, ...dims(base), currentLayer: target.id };
+      }
+      syncSketchCompat(doc);
+      const document = JSON.stringify(doc);
+      checkEditableDocument(document, "sketch");
+      const id = await saveCompactVersion(ctx, {
+        title: args.title, source, document, mode: "sketch",
+        note: args.note || `Whole Sketch sent in one call: ${expanded.length} shapes (${mode === "whole" ? "whole new drawing" : mode === "append" ? "added to one layer of the original" : "replaced one layer of the original"}).`,
+      });
+      return { id, shapes: expanded.length, mode };
+    },
+  }),
+
+  saveVoxelSceneCompact: defineAction({
+    description: "Muse sends a whole Pixel 3D block scene into the board in one call (use this for a whole scene; do not write voxels block by block into savePolishedDrawing's document): three compact forms may be mixed, later entries overwriting earlier ones in the same cell. fills range fills: {x:[-8,7],y:[0,0],z:[-8,7],block:\"grass\"} is a whole floor in one item (x/y/z are inclusive ranges, a single number is one cell; hollow:true keeps only the shell to save blocks, erase:true digs out, color:\"#rrggbb\" is a flat colour or block is a block type grass/dirt/stone/log/planks/leaves/sand/brick/glass/snow/gold/diamond). layers per-layer character maps: palette maps a single character to a colour or block name (such as {\"G\":\"grass\",\"W\":\"#f2f2f2\"}), layers:[{y:1,rows:[\"..GG..\",\"GGGGGG\"],x0:-3,z0:-1}], rows run along x and row order along z, '.'/space/characters the palette does not define are empty, and x0/z0 default to the space's back-left corner. voxels sparse single blocks: [[x,y,z,\"#rrggbb\" or \"grass\"],…]. Coordinates are x -width/2..width/2-1, z likewise, y 0 upward; the default space is 32×32×32 and space may pass {width,depth,height} to expand (even length/width, maximum 128). mode:replace swaps the whole scene's blocks for these (the default); add adds onto the original scene, overwriting the same cell. objects/lines keep the original scene's when omitted and are replaced when sent. Linking follows the usual rule: with syncViews on it marks syncPending:\"smooth\" and the smooth side recomputes from the new blocks when 3D is opened; with it off only Pixel 3D changes and the 3D model/smooth stay exactly as they were. At most 6000 blocks. A new version, the original scene untouched, staying in the original folder (the Temporary folder with no sourceId), synchronised to every device and opened automatically in Pixel 3D on the control device.",
+    request: z.object({
+      title: z.string().trim().min(1, "Give this scene a name first").max(80),
+      sourceId: z.number().int().positive().nullable().optional(),
+      note: z.string().trim().max(500).optional(),
+      mode: z.enum(["replace", "add"]).optional(),
+      space: z.object({
+        width: z.number().int(), depth: z.number().int(), height: z.number().int(),
+      }).optional(),
+      palette: voxelPaletteSchema.optional(),
+      fills: z.array(voxelFillSchema).max(2000).optional(),
+      layers: z.array(voxelLayerSchema).max(256).optional(),
+      voxels: z.array(voxelTupleSchema).max(6000).optional(),
+      objects: z.array(z.object({
+        id: z.string().max(64).optional(),
+        type: z.enum(["box", "sphere", "cylinder"]),
+        x: z.number(), y: z.number(), z: z.number(),
+        scale: z.number().positive().max(20).optional(),
+        color: z.string().max(20),
+      })).max(40).optional(),
+      lines: z.array(z.object({
+        id: z.string().max(64).optional(),
+        color: z.string().max(20),
+        height: z.number().min(0).max(128).optional(),
+        points: z.array(z.union([
+          z.tuple([z.number(), z.number()]),
+          z.object({ x: z.number(), z: z.number() }),
+        ])).min(2).max(500),
+      })).max(40).optional(),
+    }),
+    response: z.object({ id: z.number(), voxels: z.number(), mode: z.string() }),
+    async handler(ctx, args) {
+      if (!args.fills?.length && !args.layers?.length && !args.voxels?.length) {
+        throw new Error("Give at least one of fills, layers or voxels: fills range fills, layers per-layer character maps, voxels sparse single blocks");
+      }
+      const source = await compactSource(ctx, args.sourceId, "three", "Pixel 3D/3D scene");
+      const base = threeBaseDoc(source);
+      const space = args.space ? spaceOf(args.space) : spaceOf(base.space);
+      if (!space) {
+        throw new Error("space must be {width,depth,height}: default 32×32×32, even length/width 32..128, height 32..128");
+      }
+      const mode = args.mode ?? "replace";
+      const baseCells = new Map<string, CompactVoxel>();
+      if (mode === "add" && Array.isArray(base.voxels)) {
+        for (const raw of base.voxels) {
+          const v = raw as Partial<CompactVoxel> | null;
+          if (v && Number.isInteger(v.x) && Number.isInteger(v.y) && Number.isInteger(v.z) && typeof v.color === "string") {
+            baseCells.set(`${v.x},${v.y},${v.z}`, v as CompactVoxel);
+          }
+        }
+      }
+      const cells = expandVoxels({
+        space, palette: args.palette, fills: args.fills,
+        layers: args.layers, voxels: args.voxels, base: baseCells,
+      });
+      const syncViews = base.syncViews !== false;
+      const doc: Record<string, unknown> = {
+        ...base,
+        kind: "three",
+        space,
+        voxels: [...cells.values()],
+        objects: args.objects
+          ? args.objects.map((o) => ({ id: o.id ?? layerUid(), type: o.type, x: o.x, y: o.y, z: o.z, scale: o.scale ?? 1, color: o.color }))
+          : Array.isArray(base.objects) ? base.objects : [],
+        lines: args.lines
+          ? args.lines.map((l) => ({
+              id: l.id ?? layerUid(), color: l.color, height: l.height ?? 1,
+              points: l.points.map((p) => Array.isArray(p) ? { x: p[0], z: p[1] } : p),
+            }))
+          : Array.isArray(base.lines) ? base.lines : [],
+        view: "voxel",
+        syncViews,
+        // Linked: the smooth side is now stale and recomputes from the
+        // new blocks when 3D is opened. Unlinked: only the voxel side
+        // changed, model/smooth and any pending mark stay as they were.
+        syncPending: syncViews ? "smooth" : (base.syncPending ?? null),
+        voxelsFromModel: false,
+      };
+      const document = JSON.stringify(doc);
+      checkEditableDocument(document, "three");
+      const id = await saveCompactVersion(ctx, {
+        title: args.title, source, document, mode: "three",
+        note: args.note || `Whole block scene sent in one call: ${cells.size} blocks (${mode === "add" ? "added to the original scene" : "whole scene"}).`,
+      });
+      return { id, voxels: cells.size, mode };
+    },
+  }),
+
+  saveModelCompact: defineAction({
+    description: "Muse sends a 3D smooth model into the board in one call (use this for a parametric model; do not write the mesh positions/indices number by number into savePolishedDrawing's document): each primitives item is one part and the server expands them into a mesh with a colour per vertex. {type:\"box\"|\"sphere\"|\"cylinder\"|\"cone\",at:[x,y,z] part centre,size:[length,height,width] (for sphere/cylinder/cone length and width are diameters),color:\"#rrggbb\",rotX/rotY/rotZ degrees optional,segments circle subdivisions optional, default 24}. A duck, for example: body {type:\"sphere\",at:[0,3,0],size:[7,5,9],color:\"#ffd23e\"}, head {type:\"sphere\",at:[0,6.5,3.5],size:[4.5,4.5,4.5],color:\"#ffd23e\"}, beak {type:\"box\",at:[0,6,6.2],size:[3,1,2],color:\"#f08c1e\"} and two small sphere eyes. Coordinates share the block space (default 32×32×32, x/z -16..15, y 0 upward, 1 cell = 1 block) and the model's lowest point lands at the height it should. name is the model name (title when omitted). The original scene's voxels/objects/lines/space are preserved; with linking on and blocks that came from voxelising a model (or no blocks yet) it marks syncPending:\"voxels\" so switching to Pixel 3D re-voxelises from the new model; hand-built blocks are never overwritten by the model, and with linking off the two sides change independently. A new version, the original scene untouched, staying in the original folder (the Temporary folder with no sourceId), synchronised to every device and opened automatically in 3D showing the model on the control device. Existing meshes such as an imported STL or the earphone holder still go back through savePolishedDrawing.",
+    request: z.object({
+      title: z.string().trim().min(1, "Give this model a name first").max(80),
+      sourceId: z.number().int().positive().nullable().optional(),
+      note: z.string().trim().max(500).optional(),
+      name: z.string().trim().min(1).max(60).optional(),
+      space: z.object({
+        width: z.number().int(), depth: z.number().int(), height: z.number().int(),
+      }).optional(),
+      primitives: z.array(primitiveSchema).min(1, "primitives needs at least one part").max(300),
+    }),
+    response: z.object({ id: z.number(), vertices: z.number(), triangles: z.number() }),
+    async handler(ctx, args) {
+      const source = await compactSource(ctx, args.sourceId, "three", "Pixel 3D/3D scene");
+      const base = threeBaseDoc(source);
+      const space = args.space ? spaceOf(args.space) : spaceOf(base.space);
+      if (!space) {
+        throw new Error("space must be {width,depth,height}: default 32×32×32, even length/width 32..128, height 32..128");
+      }
+      const built = buildPrimitiveMesh(args.primitives);
+      const syncViews = base.syncViews !== false;
+      const voxels = Array.isArray(base.voxels) ? base.voxels : [];
+      const doc: Record<string, unknown> = {
+        ...base,
+        kind: "three",
+        space,
+        voxels,
+        objects: Array.isArray(base.objects) ? base.objects : [],
+        lines: Array.isArray(base.lines) ? base.lines : [],
+        view: "model",
+        model: {
+          kind: "mesh",
+          name: args.name ?? args.title,
+          mesh: built.mesh,
+          x: 0, y: Math.max(0, Math.round(built.minY * 1000) / 1000), z: 0,
+          scale: 1, rotY: 0, tilt: false,
+          color: args.primitives[0]?.color.toLowerCase() ?? "#888888",
+        },
+        syncViews,
+        syncPending: syncViews && (base.voxelsFromModel === true || !voxels.length)
+          ? "voxels"
+          : (base.syncPending ?? null),
+        voxelsFromModel: base.voxelsFromModel === true,
+      };
+      const document = JSON.stringify(doc);
+      checkEditableDocument(document, "three");
+      const id = await saveCompactVersion(ctx, {
+        title: args.title, source, document, mode: "three",
+        note: args.note || `Parametric model sent in one call: ${args.primitives.length} parts, expanded into ${built.triangles} triangles.`,
+      });
+      return { id, vertices: built.vertices, triangles: built.triangles };
     },
   }),
 

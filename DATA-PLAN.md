@@ -27,3 +27,7 @@
 ## Rejected approaches
 - **Tried**: rebuilding a simplified English board or adding a language toggle to the original.
   **Why rejected**: the user explicitly chose a separate cloned project with identical functions and asked that the current project remain fully Chinese.
+
+## v4.6 alignment (2026-12-19)
+- User request, translated: apply all of the Chinese original's latest changes to TalkCanvas too — remove the slow whole-picture transfer bug (send the whole picture at once, not pixel by pixel, point by point or block by block), compact entries in all four areas, History with a Back button and the original tab staying lit; interface and documentation stay fully English.
+- Source: the Chinese original at `~/workspace/ts-spaces/tu-hua-ban` at v4.6 (TalkCanvas was v4.5, so the delta is exactly v4.6). Ported: new `server/src/compact.ts` expanders, four actions (`savePixelArtCompact` palette+rows, `saveSketchCompact` compact shapes/path, `saveVoxelSceneCompact` fills ranges + layers character maps, `saveModelCompact` parametric parts expanded server-side) with the same saving rules (new version, original untouched, original folder, synced, auto-opened on the control device), filled-pen rendering in `drawing.ts`, History back button + lit origin tab in `History.tsx`/`App.tsx`, version v4.6 and the English v4.6 Help entry. All user-facing strings, errors, descriptions and comments translated; identifiers and stored values unchanged.

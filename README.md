@@ -2,7 +2,7 @@
 
 TalkCanvas is an English-language creation board that runs as a Muse space: talk with Muse while you sketch, make pixel art, build 3D, and generate images, video and audio, with all assets managed in one place. It suits learning game development, making small-game assets, and sketching ideas. The original is the universal version: one project auto-adapts to iPhone, iPad, iPad Pro, Mac and Android phones — no per-device clones. Data lives on the cloud machine of your own Muse account; different accounts do not share drawings. A dynamic space has no public share link; to let someone else use it, send them this repository and rebuild it in their own Muse account.
 
-Current version: v4.5 (2026-12-19).
+Current version: v4.6 (2026-12-19).
 
 ## Usage scenario: talk while you draw, Muse sees the same picture
 
@@ -19,7 +19,7 @@ How to prepare this scenario:
 
 Send this whole sentence to your Muse:
 
-> Please open my GitHub repository https://github.com/soonlink007-ui/talkcanvas and generate the "TalkCanvas" space in my own Muse account on the Meta cloud machine directly from the ready-made source in this repository (client/, server/, drizzle/) — do not rewrite it from scratch; then test zone by zone (draw a stroke, undo, reload, undo again), keeping the interface and documents in English. Follow these debugging lessons: undo history stored on the server, linkage off means never changing the other side, and mesh vertex colours must not be dropped.
+> Please open my GitHub repository https://github.com/soonlink007-ui/talkcanvas and first read this README and the in-project Help/documentation in full before generating or operating anything. Then generate the "TalkCanvas" space in my own Muse account on the Meta cloud machine directly from the ready-made source in this repository (client/, server/, drizzle/) — do not rewrite it from scratch; then test zone by zone (draw a stroke, undo, reload, undo again), keeping the interface and documents in English. When you create or replace a whole picture, you must send it in one call through the compact entrances (savePixelArtCompact / saveSketchCompact / saveVoxelSceneCompact / saveModelCompact) — never write it cell by cell, point by point, block by block or mesh number by mesh number. Follow these debugging lessons: undo history stored on the server, linkage off means never changing the other side, and mesh vertex colours must not be dropped.
 
 The ready-made source in this repository (client/, server/, drizzle/) is generated directly inside a Muse space. The source is in Muse TypeScript space format (React client + server actions + Drizzle migrations) and depends on the Muse space runtime; a plain web server cannot run it as-is.
 
@@ -40,7 +40,18 @@ The tab bar is one swipeable row, in this order: Sketch, Pixel 2D, 3D, Pixel 3D,
 - **Settings **: online devices and the controlled-device choice (default: the device with both voice chat and the board open), font size, etc. Several devices on one account sync content; each keeps its own tab and viewpoint.
 - **Help **: per-zone instructions and version history.
 
-General rules: everything autosaves; undo history is stored on the server and survives reloads; clear-and-reset first parks the old work in the temp folder; favouriting only prevents auto-deletion and is not a backup — download a ZIP for that.
+General rules: everything autosaves; undo history is stored on the server and survives reloads; clear-and-reset first parks the old work in the temp folder; favouriting only prevents auto-deletion and is not a backup — download a ZIP for that. History (in Sketch / Pixel 2D / 3D / Pixel 3D) is one shared panel: opening it keeps the original tab highlighted, and the "‹ Back to …" button at the top left returns you to the zone and state you came from if you pick nothing; picking an entry opens it in that entry's own zone.
+
+## For Muse: sending a whole picture (v4.6 compact entrances)
+
+Before generating or operating this board, Muse must read this README and the in-project Help in full. When Muse creates or replaces a whole picture, it must use the compact entrances and send the whole picture in one call — the server expands the compact data into the full document:
+
+- **Pixel 2D — `savePixelArtCompact`**: a palette (single character → `#rrggbb`, `.` = transparent) plus `rows`, one character string per row (a 32×32 picture is about 1 KB).
+- **Sketch — `saveSketchCompact`**: compact shapes (path strings, circles, rectangles, text); the server samples curves and fills closed shapes. Can add a layer to the original or replace one layer only.
+- **Pixel 3D — `saveVoxelSceneCompact`**: range `fills` (one item fills a whole slab; `hollow` keeps only the shell) and/or per-layer character maps, expanded to blocks server-side; the 3D/Pixel 3D linkage rules still apply.
+- **3D — `saveModelCompact`**: parametric parts (primitives with position/size/colour) expanded to a mesh server-side.
+
+Why: writing a full document cell by cell, point by point, block by block or mesh number by mesh number is slow and can exceed output limits (a 32×32 pixel picture written out in full is ~16 KB and failed twice in practice). The compact form is a small file's worth of data sent once. Save rules are unchanged: a new version is created, the original is untouched, it stays in the original's folder (brand-new work goes to the temp folder), all devices sync, and the controlled device opens the matching zone automatically. AI Image (a prompt) and Photos/Video/Audio (whole files) never had this problem.
 
 ## File guide
 

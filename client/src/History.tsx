@@ -1,4 +1,4 @@
-// history: one interface every creation area jumps to from the same
+// History: one interface every creation area jumps to from the same
 // bottom-bar button (Full screen used to sit there). The one thing it has to make
 // plain is where each work lives: the Temporary folder, whose contents are
 // deleted automatically when their time runs out, or another folder.
@@ -25,11 +25,14 @@ const leftText = (expiresAt: string | null | undefined) => {
   return hours < 24 ? `${hours} hours until automatic deletion` : `${Math.ceil(hours / 24)} days until automatic deletion`;
 };
 
-export function HistoryPanel({ drawings, storage, onOpen, onGoAssets }: {
+export function HistoryPanel({ drawings, storage, onOpen, onGoAssets, fromLabel, onBack }: {
   drawings: AssetDrawing[];
   storage: Storage | undefined;
   onOpen: (d: AssetDrawing) => void;
   onGoAssets: () => void;
+  /** The canvas area this was opened from; Back goes straight back there. */
+  fromLabel: string;
+  onBack: () => void;
 }) {
   const foldersQuery = useQuery({ queryKey: ["folders"], queryFn: () => api.listFolders({}), refetchInterval: 15000 });
   const folders = foldersQuery.data?.folders ?? [];
@@ -68,9 +71,17 @@ export function HistoryPanel({ drawings, storage, onOpen, onGoAssets }: {
   return (
     <div className="h-full overflow-y-auto pb-safe">
       <div className="mx-auto max-w-3xl px-3 py-3">
-        <div className="flex items-center gap-2">
-          <h2 className="min-w-0 flex-1 text-lg font-bold">history</h2>
-          <button type="button" onClick={onGoAssets} className="h-10 shrink-0 rounded-xl bg-[var(--surface)] px-3 text-sm font-bold">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label={`Back to ${fromLabel}`}
+            onClick={onBack}
+            className="h-10 shrink-0 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 text-sm font-bold text-[var(--on-accent)]"
+          >
+            ‹ Back to {fromLabel}
+          </button>
+          <h2 className="min-w-0 flex-1 whitespace-nowrap text-lg font-bold">History</h2>
+          <button type="button" onClick={onGoAssets} className="h-10 shrink-0 whitespace-nowrap rounded-xl bg-[var(--surface)] px-2 text-sm font-bold">
             Organise in Assets
           </button>
         </div>
@@ -90,7 +101,7 @@ export function HistoryPanel({ drawings, storage, onOpen, onGoAssets }: {
         </div>
 
         <h3 className="mt-5 text-base font-bold">
-          otherfolder
+          Other folders
           <span className="ml-2 text-sm font-semibold text-[var(--dim)]">{elsewhere.length} items</span>
         </h3>
         <div className="mt-2 space-y-2 pb-4">

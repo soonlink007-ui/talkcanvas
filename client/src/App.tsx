@@ -229,8 +229,8 @@ const COMMON_FUNCTION_IDS: Record<CommonArea, string[]> = {
 };
 
 
-// Version rule: current v4.5, +0.1 every update. The full English release history and acceptance checklist live in Help.tsx; keep them in sync with every feature change.
-const APP_VERSION = "v4.5";
+// Version rule: current v4.6, +0.1 every update. The full English release history and acceptance checklist live in Help.tsx; keep them in sync with every feature change.
+const APP_VERSION = "v4.6";
 const APP_UPDATED = "2026-12-19";
 
 function todayLabel() {
@@ -524,6 +524,10 @@ export function App() {
   const [openTempNonce, setOpenTempNonce] = useState(0);
   const [showExpiryReminder, setShowExpiryReminder] = useState(false);
   const [sheet, setSheet] = useState<null | "export" | "gallery" | "text" | "pixelTools" | "layers" | "ai" | "video" | "settings" | "photo" | "audio" | "live" | "help" | "history">(null);
+  // History is opened from one of the four canvas areas and is not a tab
+  // of its own: remember where it was opened from so that tab stays lit
+  // and "‹ Back" lands back on exactly that area, work untouched.
+  const [historyFrom, setHistoryFrom] = useState<{ mode: Mode; view: "voxel" | "smooth" | "model"; label: string } | null>(null);
   const [viewer, setViewer] = useState<Summary | null>(null);
   const [sunnyResult, setMuseResult] = useState<MuseResult | null>(null);
   const [saveStates, setSaveStates] = useState<Record<Mode, SaveState>>({
@@ -4671,6 +4675,18 @@ export function App() {
       Tools {drawerOpen ? "▾" : "▴"}
     </button>
   );
+  const openHistory = () => {
+    setHistoryFrom({ mode, view: threeView, label: resetArea });
+    setDrawerOpen(false);
+    setSheet("history");
+  };
+  const returnFromHistory = () => {
+    const from = historyFrom;
+    setSheet(null);
+    if (!from) return;
+    if (from.mode !== mode) switchMode(from.mode);
+    if (from.mode === "three" && threeView !== from.view) setThreeView(from.view);
+  };
   const bottomActions = (
     <>
       <button type="button" className={bottomBtn} onClick={undo} disabled={!canUndo}>Undo</button>
@@ -4679,7 +4695,7 @@ export function App() {
         type="button"
         aria-label="History"
         className={bottomBtn}
-        onClick={() => { setDrawerOpen(false); setSheet("history"); }}
+        onClick={openHistory}
       >
         History
       </button>
@@ -5172,7 +5188,7 @@ export function App() {
     : sheet === "settings" ? settingsPanel
     : sheet === "gallery" ? galleryPanel
     : sheet === "history" ? (
-      <HistoryPanel drawings={drawings.data?.drawings ?? []} storage={storage.data} onOpen={openAsset} onGoAssets={() => setSheet("gallery")} />
+      <HistoryPanel drawings={drawings.data?.drawings ?? []} storage={storage.data} onOpen={openAsset} onGoAssets={() => setSheet("gallery")} fromLabel={historyFrom?.label ?? resetArea} onBack={returnFromHistory} />
     )
     : sheet === "photo" ? (
       <PhotoBoard
@@ -5234,13 +5250,20 @@ export function App() {
                 ["pixel", "Pixel 2D", () => switchMode("pixel"), mode === "pixel"],
                 ["three", "3D", showSmooth3d, mode === "three" && threeView !== "voxel"],
                 ["pixel3d", "Pixel 3D", showPixel3d, mode === "three" && threeView === "voxel"],
-              ] as [string, string, () => void, boolean][]).map(([id, label, open, active]) => (
-                <button key={id} type="button" role="tab" aria-selected={!areaPanel && active}
+              ] as [string, string, () => void, boolean][]).map(([id, label, open, active]) => {
+                // History is not a tab: the area it was opened from keeps
+                // its lit tab, so it never looks like nowhere is selected.
+                const selected = sheet === "history" && historyFrom
+                  ? id === (historyFrom.mode === "three" ? (historyFrom.view === "voxel" ? "pixel3d" : "three") : historyFrom.mode)
+                  : !areaPanel && active;
+                return (
+                <button key={id} type="button" role="tab" aria-selected={selected}
                   onClick={() => { setViewer(null); setSheet(null); open(); }}
-                  className={`${isLarge ? "h-10 flex-1 px-3 text-sm" : "h-9 px-3.5 text-[13px]"} shrink-0 whitespace-nowrap rounded-lg font-bold ${!areaPanel && active ? "bg-[#1b2537] text-white dark:bg-[#eef2f8] dark:text-[#1b2537]" : "text-[var(--dim)]"}`}>
+                  className={`${isLarge ? "h-10 flex-1 px-3 text-sm" : "h-9 px-3.5 text-[13px]"} shrink-0 whitespace-nowrap rounded-lg font-bold ${selected ? "bg-[#1b2537] text-white dark:bg-[#eef2f8] dark:text-[#1b2537]" : "text-[var(--dim)]"}`}>
                   {label}
                 </button>
-              ))}
+                );
+              })}
               {([
                 ["ai", "AI Image"], ["photo", "Photos"], ["video", "Video"], ["audio", "Audio"],
                 ["live", "Live Video"], ["gallery", "Assets"], ["settings", "Settings"], ["help", "Help"],
@@ -5268,7 +5291,7 @@ export function App() {
               {toolControls}
               <div className="space-y-2 border-t border-[var(--border)] pt-3">
                 {actionControls}
-                <button type="button" className="h-11 w-full rounded-xl bg-[var(--bg)] text-sm font-bold" onClick={() => setSheet("history")}>
+                <button type="button" className="h-11 w-full rounded-xl bg-[var(--bg)] text-sm font-bold" onClick={openHistory}>
                   History
                 </button>
                 <button type="button" className="h-11 w-full rounded-xl bg-[var(--bg)] text-sm font-bold" onClick={() => setSheet("settings")}>
@@ -5406,7 +5429,7 @@ export function App() {
                   <button
                     type="button"
                     className={smallBtn}
-                    onClick={() => { setDrawerOpen(false); setSheet("history"); }}
+                    onClick={openHistory}
                   >
                     History
                   </button>

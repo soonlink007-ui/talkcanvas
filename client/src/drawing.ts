@@ -22,7 +22,7 @@ export interface Pt {
  *  stroke back even on a drawing with no saved history (drawn before
  *  v1.7, or written back by Muse). Older shapes simply have none. */
 export type Shape = (
-  | { t: "pen" | "eraser"; color: string; w: number; pts: Pt[] }
+  | { t: "pen" | "eraser"; color: string; w: number; pts: Pt[]; fill?: boolean }
   | { t: "line" | "rect" | "ellipse" | "arrow"; color: string; w: number; fill?: boolean; a: Pt; b: Pt }
   | { t: "curve"; color: string; w: number; a: Pt; c: Pt; b: Pt }
   | { t: "text"; color: string; size: number; at: Pt; text: string }
@@ -396,6 +396,14 @@ export function drawShape(ctx: CanvasRenderingContext2D, s: Shape) {
   ctx.lineWidth = s.w;
   if (s.t === "pen" || s.t === "eraser") {
     if (s.t === "eraser") ctx.globalCompositeOperation = "destination-out";
+    // A filled pen shape is a closed outline Muse sent compactly
+    // (saveSketchCompact path with fill): paint the inside, then the edge.
+    if (s.t === "pen" && s.fill && s.pts.length >= 3) {
+      ctx.beginPath();
+      s.pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.fill();
+    }
     strokePath(ctx, s.pts);
   } else if (s.t === "curve") {
     ctx.beginPath();
